@@ -1,0 +1,101 @@
+
+name: Confluent Terraform Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Choose Terraform operation"
+        required: true
+        type: choice
+        options:
+          - deploy
+          - test-incompatible
+          - restore
+          - destroy
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform ${{ inputs.action }}
+    runs-on: ubuntu-latest
+
+    env:
+      TF_IN_AUTOMATION: true
+
+      TF_VAR_confluent_cloud_api_key: ${{ secrets.CONFLUENT_CLOUD_API_KEY }}
+      TF_VAR_confluent_cloud_api_secret: ${{ secrets.CONFLUENT_CLOUD_API_SECRET }}
+
+      TF_VAR_kafka_api_key: ${{ secrets.KAFKA_API_KEY }}
+      TF_VAR_kafka_api_secret: ${{ secrets.KAFKA_API_SECRET }}
+
+      TF_VAR_schema_registry_api_key: ${{ secrets.SCHEMA_REGISTRY_API_KEY }}
+      TF_VAR_schema_registry_api_secret: ${{ secrets.SCHEMA_REGISTRY_API_SECRET }}
+
+      TF_VAR_cloud: ${{ vars.CONFLUENT_CLOUD }}
+      TF_VAR_region: ${{ vars.CONFLUENT_REGION }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Terraform format
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init
+        run: terraform init
+
+      - name: Terraform validate
+        run: terraform validate
+
+      - name: Terraform plan
+        if: inputs.action != 'destroy'
+        run: terraform plan -out=tfplan
+
+      - name: Deploy infrastructure
+        if: inputs.action == 'deploy'
+        run: terraform apply -auto-approve tfplan
+
+      - name: Test incompatible schema
+        if: inputs.action == 'test-incompatible'
+        shell: bash
+        run: |
+          set +e
+          terraform apply -auto-approve tfplan
+          result=$?
+          set -e
+
+          if [ "$result" -eq 0 ]; then
+            echo "ERROR: The incompatible schema was accepted."
+            exit 1
+          else
+            echo "Expected result: Schema Registry rejected the incompatible schema."
+          fi
+
+      - name: Verify restored configuration
+        if: inputs.action == 'restore'
+        run: |
+          terraform plan -detailed-exitcode
+          result=$?
+
+          if [ "$result" -eq 0 ]; then
+            echo "SUCCESS: No changes detected."
+          elif [ "$result" -eq 2 ]; then
+            echo "Changes are still pending. Check the plan."
+            exit 1
+          else
+            echo "Terraform plan failed."
+            exit 1
+          fi
+
+      - name: Destroy infrastructure
+        if: inputs.action == 'destroy'
+        run: terraform destroy -auto-approve
+
